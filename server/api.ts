@@ -14,6 +14,18 @@ import type { Direction, Language, Problem, RunResult, TestCase } from '../src/t
 
 type Middleware = (req: IncomingMessage, res: ServerResponse, next: () => void) => void
 
+
+/**
+ * A comment line on a streaming answer every 15 s while the model is quiet
+ * (reading a long prompt, or thinking): a connection with nothing on it for
+ * long enough can be closed along the way (a proxy, a phone's network), and
+ * that would cut the answer off.
+ */
+const HEARTBEAT_MS = 15_000
+function heartbeat(res: import('node:http').ServerResponse): ReturnType<typeof setInterval> {
+  return setInterval(() => { try { res.write(': ping\n\n') } catch { /* gone */ } }, HEARTBEAT_MS)
+}
+
 export interface ApiOptions {
   dir?: string
   fetchImpl?: typeof fetch
@@ -174,6 +186,7 @@ export function createApi(options: ApiOptions = {}) {
       // The request body is already read, so its 'close' has come and gone;
       // the response closing before it finished is what a disconnect looks like.
       res.on('close', () => { if (!res.writableFinished) ac.abort() })
+      const keepAlive = heartbeat(res)
       streaming++
       try {
         const { system, user } = reviewPrompt(problem, answer, run, language)
@@ -194,6 +207,7 @@ export function createApi(options: ApiOptions = {}) {
       } catch (err) {
         if (!ac.signal.aborted) send({ type: 'error', message: (err as Error).message })
       } finally {
+        clearInterval(keepAlive)
         streaming--
       }
       res.end()
@@ -301,6 +315,7 @@ export function createApi(options: ApiOptions = {}) {
         send({ type: 'user', message: userTurn })
         const ac = new AbortController()
         res.on('close', () => { if (!res.writableFinished) ac.abort() }) // a disconnect, as for /api/review
+        const keepAlive = heartbeat(res)
         streaming++
         try {
           const { text } = await chatStream(
@@ -314,6 +329,7 @@ export function createApi(options: ApiOptions = {}) {
         } catch (err) {
           if (!ac.signal.aborted) send({ type: 'error', message: (err as Error).message })
         } finally {
+          clearInterval(keepAlive)
           streaming--
         }
         res.end()

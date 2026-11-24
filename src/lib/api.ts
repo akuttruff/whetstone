@@ -47,8 +47,16 @@ export interface ChatEvent {
   message?: ChatMessage | string
 }
 
-/** Read a server-sent event stream, calling `onEvent` per `data:` frame. */
-async function readSse<T>(res: Response, onEvent: (e: T) => void): Promise<void> {
+/** What a stream cut off before its end is reported as: the server stops writing when the page goes, so the answer is lost. */
+export const CUT_OFF = 'The connection dropped before this finished, so it was lost. Try again.'
+
+/**
+ * Read a server-sent event stream, calling `onEvent` per `data:` frame.
+ * Every stream ends with a `done` or an `error` event; one that stops
+ * without either was cut off (a phone that slept, a network that changed),
+ * and is reported as such rather than ending quietly with half an answer.
+ */
+async function readSse<T extends { type: string }>(res: Response, onEvent: (e: T) => void, signal?: AbortSignal): Promise<void> {
   if (!res.ok || !res.body) {
     let message = `HTTP ${res.status}`
     try { message = ((await res.json()) as { error?: string }).error ?? message } catch { /* no body */ }
@@ -57,19 +65,31 @@ async function readSse<T>(res: Response, onEvent: (e: T) => void): Promise<void>
   const reader = res.body.getReader()
   const decoder = new TextDecoder()
   let buffer = ''
+  let finished = false
   for (;;) {
-    const { value, done } = await reader.read()
-    if (done) break
-    buffer += decoder.decode(value, { stream: true })
+    let chunk: ReadableStreamReadResult<Uint8Array>
+    try {
+      chunk = await reader.read()
+    } catch (err) {
+      // Stopped on purpose: the caller knows. Anything else is a dropped connection.
+      if (signal?.aborted) throw err
+      throw new ApiError(CUT_OFF, 0)
+    }
+    if (chunk.done) break
+    buffer += decoder.decode(chunk.value, { stream: true })
     let at: number
     while ((at = buffer.indexOf('\n\n')) >= 0) {
       const frame = buffer.slice(0, at)
       buffer = buffer.slice(at + 2)
       const line = frame.split('\n').find((l) => l.startsWith('data:'))
       if (!line) continue
-      try { onEvent(JSON.parse(line.slice(5)) as T) } catch { /* partial */ }
+      let event: T
+      try { event = JSON.parse(line.slice(5)) as T } catch { continue }
+      if (event.type === 'done' || event.type === 'error') finished = true
+      try { onEvent(event) } catch { /* a handler's own trouble is not the stream's */ }
     }
   }
+  if (!finished && !signal?.aborted) throw new ApiError(CUT_OFF, 0)
 }
 
 export const api = {
@@ -117,7 +137,7 @@ export const api = {
     signal: AbortSignal,
   ): Promise<void> {
     const res = await fetch('/api/review', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal })
-    await readSse(res, onEvent)
+    await readSse(res, onEvent, signal)
   },
 
   chat: (id: string) => request<ChatMessage[]>(`/api/chat/${enc(id)}`),
@@ -130,6 +150,6 @@ export const api = {
     signal: AbortSignal,
   ): Promise<void> {
     const res = await fetch(`/api/chat/${enc(id)}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal })
-    await readSse(res, onEvent)
+    await readSse(res, onEvent, signal)
   },
 }
