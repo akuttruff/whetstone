@@ -4,6 +4,7 @@ import type { Plugin } from 'vite'
 import { Store, ValidationError } from './store.ts'
 import { HealthCheck } from './health.ts'
 import { LlmError, chatJson, chatStream, listModels } from './llm.ts'
+import { ModelMemory, TooBigError } from './lm-memory.ts'
 import { CHAT_HISTORY, CHAT_MAX_TOKENS, GUIDE_MAX_TOKENS, PORT_MAX_TOKENS, REQUEST_MAX_CHARS, REVIEW_MAX_TOKENS, THINKING_EXTRA_TOKENS, chatPrompt, aboutPrompt, aboutThreadId, primerChatPrompt, VARIANT_MAX_TOKENS, guideFromModel, guidePrompt, parseVerdict, portFromModel, portPrompt, reviewPrompt, validateProblem, variantFromModel, variantPrompt } from './prompts.ts'
 import { runTests, sweepRuns } from './runner.ts'
 import { availability } from './langs.ts'
@@ -113,6 +114,12 @@ export function createApi(options: ApiOptions = {}) {
     },
   })
 
+  // Which models LM Studio holds in memory, for ejecting and loading them from Settings.
+  const memory = new ModelMemory(() => {
+    const st = store.getSettings()
+    return { base: st.baseUrl.replace(/\/v1$/, ''), token: st.apiKey, fetchImpl }
+  })
+
   const route = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const url = new URL(req.url || '/', 'http://local')
     const p = url.pathname.replace(/\/+$/, '')
@@ -132,6 +139,25 @@ export function createApi(options: ApiOptions = {}) {
       } catch (err) {
         return json(res, 200, { models: [], error: (err as Error).message })
       }
+    }
+
+    if (p === '/api/lm-memory' && method === 'GET') {
+      try {
+        return json(res, 200, { ...(await memory.report()), error: null })
+      } catch (err) {
+        return json(res, 200, { models: [], totalBytes: 0, budgetBytes: 0, usedBytes: 0, errors: {}, error: (err as Error).message })
+      }
+    }
+    if ((m = /^\/api\/lm-memory\/(load|eject)$/.exec(p)) && method === 'POST') {
+      const { model, force } = await readBody(req) as { model?: unknown; force?: unknown }
+      if (typeof model !== 'string' || !model) return json(res, 400, { error: 'say which model' })
+      try {
+        if (m[1] === 'eject') await memory.eject(model)
+        else await memory.load(model, { force: force === true })
+      } catch (err) {
+        return json(res, err instanceof TooBigError ? 409 : 400, { error: (err as Error).message, tooBig: err instanceof TooBigError })
+      }
+      return json(res, 200, { ...(await memory.report()), error: null })
     }
 
     if (p === '/api/languages' && method === 'GET') return json(res, 200, availability())

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Drawer } from 'vaul'
 import { toast } from 'sonner'
 import { api } from '../lib/api.ts'
+import ModelMemory from './ModelMemory.tsx'
 import { LANGUAGES } from '../types.ts'
 import type { Language, ModelOption, PublicSettings, Settings } from '../types.ts'
 
@@ -94,6 +95,14 @@ export default function SettingsSheet({ open, settings, onClose, onSave }: Props
               <span>API token {settings.hasApiKey && <em>(set)</em>}</span>
               <input value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder={settings.hasApiKey ? 'leave blank to keep' : 'none needed for oMLX'} type="password" />
             </label>
+            <div className="field">
+              <span>Models in memory</span>
+              <small className="field-hint">
+                What LM Studio has loaded, across all the apps on this Mac. Eject a model you&apos;re not using before
+                loading a big one; a review on an ejected model loads it again when it runs.
+              </small>
+              <ModelMemory inUse={[settings.model, settings.preferredModel].filter(Boolean)} />
+            </div>
             <label className="field">
               <span>Auto review after {autoDelayS} s of quiet</span>
               <input type="range" min={3} max={30} value={autoDelayS} onChange={(e) => setAutoDelayS(Number(e.target.value))} />
